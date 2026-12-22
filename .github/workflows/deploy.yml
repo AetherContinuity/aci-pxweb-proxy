@@ -1,0 +1,82 @@
+name: Deploy worker
+
+# Julkaisee workerin Cloudflareen, kun worker.js tai wrangler.toml muuttuu
+# mainissa. Deployn jälkeen ajetaan savutesti, joka varmistaa että jokainen
+# upstream vastaa — pelkkä onnistunut deploy ei kerro sitä, koska väärä
+# upstream-URL näkyy vasta kyselyssä.
+#
+# Vaatii secretin CLOUDFLARE_API_TOKEN (Workers Scripts: Edit).
+# Ilman sitä ajo pysähtyy heti selvään virheilmoitukseen.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'worker.js'
+      - 'wrangler.toml'
+      - '.github/workflows/deploy.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check secret
+        run: |
+          if [ -z "${{ secrets.CLOUDFLARE_API_TOKEN }}" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN puuttuu. Lisaa se: Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Deploy
+        id: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          npx --yes wrangler deploy 2>&1 | tee deploy.log
+          url=$(grep -oE 'https://[a-z0-9.-]+\.workers\.dev' deploy.log | head -1)
+          if [ -z "$url" ]; then
+            echo "::warning::Workerin URLia ei löytynyt deployn tulosteesta; savutesti ohitetaan."
+          fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      # Savutesti: yksi GET upstreamia kohden, palauttaa taulukon metatiedot.
+      # Worker välittää upstreamin statuksen otsikossa X-PxWeb-Status, joten
+      # 200 siellä tarkoittaa että upstream-URL on oikea.
+      #
+      # Vero puuttuu tarkoituksella: sen worker.js:ssä dokumentoitu
+      # esimerkkipolku Vero/Vero__Valmistevero/vvt_010.px palauttaa 400
+      # (tarkistettu 22.12.2026), eikä rikkinäistä polkua kannata kiinnittää
+      # testiin. Lisättäköön kun toimiva polku on tiedossa.
+      - name: Smoke test upstreams
+        if: steps.deploy.outputs.url != ''
+        run: |
+          base='${{ steps.deploy.outputs.url }}'
+          fail=0
+          check() {
+            local up="$1" path="$2"
+            local code
+            code=$(curl -sS -m 45 -o /tmp/body.json -D /tmp/head.txt \
+                     --get "$base" --data-urlencode "up=$up" --data-urlencode "p=$path" \
+                   && grep -i '^X-PxWeb-Status:' /tmp/head.txt | tr -d '\r' | awk '{print $2}')
+            if [ "$code" = "200" ]; then
+              echo "ok    $up  $path"
+            else
+              echo "::error::$up palautti X-PxWeb-Status=${code:-<puuttuu>} polulla $path"
+              head -c 300 /tmp/body.json; echo
+              fail=1
+            fi
+          }
+          check statfin 'StatFin/klv/14lj.px'
+          check luke    'LUKE/maa/kanmun/0100_kanmun.px'
+          exit $fail
