@@ -1,5 +1,6 @@
 // aci-pxweb-proxy
-// Proxy for PxWeb APIs (Tilastokeskus StatFin + Verohallinto Vero).
+// Proxy for PxWeb APIs (Tilastokeskus StatFin, Verohallinto Vero,
+// Luonnonvarakeskus LUKE).
 //
 // PxWeb needs POST with a JSON body to return data; GET on the same URL
 // returns table metadata. This worker forwards both verbatim.
@@ -8,6 +9,7 @@
 //   GET  /?up=statfin&p=StatFin/klv/14lj.px          -> table metadata
 //   POST /?up=statfin&p=StatFin/klv/14lj.px          -> data (body = PxWeb query JSON)
 //   POST /?up=vero&p=Vero/Vero__Valmistevero/vvt_010.px
+//   GET  /?up=luke&p=LUKE/maa/kanmun/0100_kanmun.px
 //
 // Optional: &fmt=csv  overrides response.format in the body.
 
@@ -16,6 +18,11 @@ const UPSTREAMS = {
   statfin: "https://pxdata.stat.fi/PxWeb/api/v1/fi/",
   // Verohallinto. Note capitalisation: PXWeb
   vero: "https://vero2.stat.fi/PXWeb/api/v1/fi/",
+  // Luonnonvarakeskus. Agriculture, forestry, fisheries, game.
+  // Current path format is short codes like StatFin (LUKE/maa/kanmun/...).
+  // Older published links use long folder names containing spaces
+  // ("LUKE/02 Maatalous/..."); those are encoded below and still resolve.
+  luke: "https://statdb.luke.fi/PxWeb/api/v1/fi/",
 };
 
 const CORS = {
@@ -48,11 +55,17 @@ export default {
     if (!p) {
       return err("Missing parameter: p (e.g. p=StatFin/klv/14lj.px)");
     }
-    if (p.includes("..") || p.startsWith("/") || !/^[A-Za-z0-9_./-]+$/.test(p)) {
+    // Space is allowed because LUKE's older table paths contain folder names
+    // such as "02 Maatalous". Traversal and absolute paths stay blocked.
+    if (p.includes("..") || p.startsWith("/") || !/^[A-Za-z0-9_ ./-]+$/.test(p)) {
       return err("Invalid path in p");
     }
 
-    const target = UPSTREAMS[up] + p;
+    // Encode each segment so spaces become %20. Unreserved characters
+    // (letters, digits, _ . - ) pass through unchanged, so existing StatFin
+    // and Vero paths are byte-identical to before.
+    const target =
+      UPSTREAMS[up] + p.split("/").map(encodeURIComponent).join("/");
 
     let init;
     if (request.method === "POST") {
