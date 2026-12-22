@@ -47,6 +47,18 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
+          # pipefail: ilman tata putken paluuarvo olisi tee:n, ei wranglerin,
+          # ja epaonnistunut deploy nayttaisi onnistuneelta.
+          set -o pipefail
+          # Secretin arvoon voi jaada rivinvaihto tai valilyonti, jolloin
+          # tilin tunniste menee URL-polkuun sellaisenaan ja Cloudflare
+          # vastaa 7003 "could not route".
+          CLOUDFLARE_ACCOUNT_ID=$(printf '%s' "$CLOUDFLARE_ACCOUNT_ID" | tr -d '[:space:]')
+          export CLOUDFLARE_ACCOUNT_ID
+          if ! printf '%s' "$CLOUDFLARE_ACCOUNT_ID" | grep -qE '^[0-9a-f]{32}$'; then
+            echo "::error::CLOUDFLARE_ACCOUNT_ID ei ole 32 merkin heksatunniste. Tarkista secretin arvo."
+            exit 1
+          fi
           npx --yes wrangler deploy 2>&1 | tee deploy.log
           url=$(grep -oE 'https://[a-z0-9.-]+\.workers\.dev' deploy.log | head -1)
           if [ -z "$url" ]; then
